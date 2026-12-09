@@ -1,13 +1,11 @@
-// Simulated multiplayer: bot cowboys roaming the range, hunting cows and
-// winning (or losing) their own bets. Purely cosmetic economy — their wins
-// come from the same odds tables as the player's, and get announced to make
-// the range feel alive and lucky.
+// Simulated rivals: bot cowboys roaming the range, hunting cows. They are
+// scenery only — they never bet, and no money is shown for their catches.
 
 import * as THREE from 'three';
 import { HorseRider, updateJump, applyJumpPose, DEFAULT_MOVE } from './horse.js';
 import { Lasso } from '../lasso/lasso.js';
 import { PEN_HALF } from '../world/world.js';
-import { LASSO_TIERS, drawOutcome, round2 } from '../game/economy.js';
+import { ROPES } from '../game/economy.js';
 import { HORSE_SPECIES, speciesStats, movementParams } from '../game/horses.js';
 import { loadHorseType, SkinnedHorseRider } from './horseModel.js';
 import { COWBOYS, loadCowboy, SkinnedCowboy, randomOutfit } from './cowboyModel.js';
@@ -65,9 +63,8 @@ class Bot {
     this.jumpCooldown = Math.random(); // desync first jumps
     this.landT = 0;
 
-    this.tier = LASSO_TIERS[i % LASSO_TIERS.length];
     this.lasso = new Lasso(scene, world);
-    this.lasso.setColor(this.tier.color);
+    this.lasso.setColor(ROPES[(i * 2) % ROPES.length].color);
 
     this.state = 'roam'; // roam | hunt | throwing | wrangle | grounded (roped off the horse)
     this.stateT = Math.random() * 6;
@@ -321,9 +318,11 @@ class Bot {
     cow.state = 'lassoed';
     cow.struggleIntensity = 0.5;
     this.lasso.attach(cow);
-    this.outcome = drawOutcome(cow.mult);
+    // a rival's catch is a coin toss with no stake: it only moves the herd
+    const win = Math.random() < 0.55;
+    this.outcome = { win };
     this.wrangleT = 0;
-    this.wrangleDur = Math.min(this.outcome.duration, 4.6);
+    this.wrangleDur = win ? 3 + Math.random() * 1.6 : 0.8 + Math.random() * 2.6;
     this.state = 'wrangle';
   }
 
@@ -417,9 +416,8 @@ class Bot {
       if (c) c.struggleIntensity = 0.4 + Math.min(1, this.wrangleT / this.wrangleDur) * 0.6;
       if (this.wrangleT >= this.wrangleDur && c) {
         if (this.outcome.win) {
-          const win = round2(this.outcome.mult * this.tier.bet);
-          effects.burst(c.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 0xf2b632, 26, 4, 4);
-          onWin(this, win, this.outcome.mult, c.pos.clone());
+          effects.burst(c.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 0xc9b48a, 18, 3, 3);
+          onWin(this, c.pos.clone());
           herd.remove(c);
           this._unclaim();
           this.lasso.releaseToIdle();

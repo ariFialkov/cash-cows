@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Cash Cows \u2014 a casual 3D lasso betting game. Wrangle cows, win coins.",
+  "description": "Cash Cows — a casual 3D lasso betting game. Wrangle cows, win coins.",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -12,10 +12,14 @@
     "models": "node tools/convert-models.mjs"
   },
   "dependencies": {
+    "@rollerz/framework": "^0.2.1",
     "three": "^0.180.0"
   },
   "devDependencies": {
     "@gltf-transform/cli": "^4.5.0",
+    "@rollerz/ragency": "^0.1.0",
+    "@rollerz/sdk": "^0.2.1",
+    "@rollerz/types": "^0.2.1",
     "playwright": "^1.62.1",
     "vite": "^7.3.0"
   }

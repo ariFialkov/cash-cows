@@ -15,7 +15,28 @@ npm run icons      # regenerate PWA icons (zero-dep PNG writer)
 ```
 
 The app is a PWA: `manifest.json` + a cache-first service worker make it
-installable and playable offline after the first visit.
+installable (playing needs a connection to the Rollerz server).
+
+### Rollerz server
+
+Every bet is played through the Rollerz SDK. `index.html` loads the SDK and
+Ragency scripts from `VITE_ROLLERZ_URL` (set in `.env`):
+
+| Build for | `VITE_ROLLERZ_URL` |
+| --- | --- |
+| testing / beta launches (default) | `https://test.rollerz.dev` |
+| production | `https://prod.rollerz.dev` |
+
+```bash
+VITE_ROLLERZ_URL=https://prod.rollerz.dev npm run build
+```
+
+Opened outside the platform (e.g. `npm run dev`, GitHub Pages) the game gets a
+**demo** session with play money, and the balance chip says DEMO.
+
+**Dev panel**: `npm run dev` (or a build with `VITE_DEV_PANEL=true`) shows the
+Rollerz test-outcome panel on demo sessions, to force WIN / LOSE per option.
+It is compiled out of normal production builds.
 
 ## Controls
 
@@ -29,26 +50,29 @@ the throw while aiming.
 
 ## The game
 
-- **The Stable (horse storefront).** From the menu, spend winnings on horses
+- **The Stable.** From the menu, unlock horses
   across five types — **Draft, Gaited, Warmblood, Light, Pony** — each with
   its own movement tendencies (speed / agility / handling) and a signature
-  gait. Twenty species span Common → Legendary rarity ($5–$250) with rising
-  beauty, price and small stat bonuses (a black Friesian, a leopard-spotted Pony of
-  the Americas, a metallic-gold Akhal-Teke…). Selecting a card previews the
-  horse live on the menu; buy once, equip any time. Stats drive real handling:
+  gait. Twenty species span Common → Legendary rarity with rising
+  beauty and small stat bonuses (a black Friesian, a leopard-spotted Pony of
+  the Americas, a metallic-gold Akhal-Teke…). Horses are earned, never bought:
+  each unlocks once your lifetime tally of cows wrangled reaches its number
+  (1–50). Selecting a card previews the horse live on the menu; unlock once,
+  equip any time. Stats drive real handling:
   a Light horse hits 15 m/s but scrubs speed in sharp turns, a Draft is slow
   to get going but rock steady, a Pony turns on a dime.
-- **Lasso = bet size.** Pick your rope in the menu ($5 / $10 / $25 / $100) or
-  use the arrows on the bet chip in-game. Missed throws cost nothing.
+- **Lasso = bet size.** One rope per amount the session offers (on the test
+  server €1 / €2 / €5 / €10 / €25 / €50 / €100), picked in the menu or with
+  the arrows on the bet chip in-game. Missed throws cost nothing: the bet is
+  placed only when the loop lands on a cow.
 - **Aim assist.** Throws magnetize to a cow near the landing point (the aim
   ring locks on and turns green) and the loop tracks it in flight, so fleeing
   cows are hittable without pixel-perfect swipes.
-- **Cow size = risk/reward.** Standard cows vary from 1.15× (small — holds
-  ~79% of the time) to 7.5× (huge, likely to snap the rope). 65% of spawns
-  are low-risk runts, so the average catch holds ~58% of wrangles. The popup
-  shows each cow's multiplier and hold chance. Win the full multiplier, or
-  the rope snaps and you get a **wrangling-time bonus** proportional to how
-  long you held on.
+- **Cow size = risk/reward.** Every cow carries one of the server's odds
+  tiers — on the test server 1.9× (50% to hold), 2.85× (33%), 3.17× (30%) and
+  4.75× (20%) — and bigger cows carry bigger odds. The popup shows the prize
+  and hold chance. Hold on and win the stake × odds, or the rope snaps and the
+  stake is lost.
 - **Cows flee** when you ride close. Fundamentals apply: herds bunch up and are
   easier to hit, and cows can be cornered against the fence. The range carries
   ~156 head at a time, with distance culling + animation LOD keeping it cheap.
@@ -56,12 +80,10 @@ the throw while aiming.
   dots are mystery/offer/crash specials, pale-blue dots are rival cowboys.
   Specials beyond radar range clamp to the rim as direction markers — ride
   toward them to hunt specials.
-- **Simulated multiplayer**: five named bot cowboys (Dusty, Big Tex, Maribel,
-  Cactus Joe, Sundown) roam the range hunting standard cows with their own
-  lassos and bet sizes, drawn from the same odds tables as the player. Wins pop
-  a floating +amount over the rider and a feed toast (big multipliers get a
-  "lucky herd!" call-out). They leave special cows — and any cow near you —
-  alone, and cows flee from whichever rider is closest.
+- **Rival cowboys**: five named bots (Dusty, Big Tex, Maribel, Cactus Joe,
+  Sundown) roam the range hunting standard cows. They are scenery: they never
+  bet and no amounts are shown for their catches. They leave special cows —
+  and any cow near you — alone, and cows flee from whichever rider is closest.
 - **Rope a rival** (just for laughs, no bet, no payout): land the loop on a
   bot cowboy and he comes off his horse and gets dragged along behind you for
   a couple of seconds by one limb: the loop cinches round a random wrist or
@@ -73,31 +95,42 @@ the throw while aiming.
   on and carries on as if nothing happened. Every phase blends into the next
   and a floor clamp keeps him above the turf throughout. Aim assist will
   pick a rival when no cow is closer.
-- **Special cows** (all the same average RTP as everything else):
-  - 🟣 **Mystery cow** — glowing purple, every one is the same size; the
-    multiplier (1.3×–20×) is hidden until the wrangle resolves.
-  - 🟡 **Offer cow** — golden; once roped it shows a take-it-or-leave-it deal
+- **Special cows**:
+  - 🟣 **Mystery cow** — glowing purple, every one is the same size; its odds
+    tier is hidden until the wrangle resolves.
+  - 🟡 **Offer cow** — golden; once roped it deals a take-it-or-leave-it tier
     above your rider. Pass and the bet is never placed.
-  - ⚫🔴 **Crash bull** — a mini crash game. Once roped, your stake climbs
-    exponentially while the bull stomps and gets madder (anger is a pure
-    function of time — it never leaks the crash point). Cash out before he
-    breaks loose or lose the bet.
-- Broke? The bank stakes you a fresh $1,000.00 (balance and customization persist in
-  `localStorage`).
+  - ⚫🔴 **Bull ride** — the top tier. Stay on for 7 seconds to win; he may
+    buck you off first.
+- Your look (cowboy, outfit, horse, lasso) persists in `localStorage`. The
+  balance is never stored locally: it always comes from the server.
 
-## Economy (RTP = 96%)
+## Money: the Rollerz Pick One engine
 
-All math lives in [`src/game/economy.js`](src/game/economy.js), verified by
-Monte Carlo (2M draws per cow type ⇒ 0.952–0.962 across every type/strategy):
+All money runs through [`src/game/rollerz.js`](src/game/rollerz.js) (the
+bank) and the Rollerz SDK's **Pick One** math engine. The game never decides
+an outcome or computes a balance.
 
-- For a multiplier `M`, the win probability solves
-  `p·M + (1−p)·E[consolation] = RTP`, where the consolation is
-  `0.5 · u · bet` and `u ~ U(0,1)` is the fraction of the fight survived
-  (so `E[consolation] = 0.25·bet` on a loss).
-- The crash bull uses the classic crash distribution `P(C ≥ x) = RTP / x`
-  (capped at 50×), making the EV of cashing out `RTP · bet` at every moment.
-- Outcomes are drawn up-front from `Math.random()`; the on-screen struggle is
-  presentation only.
+1. **Connect**: `init({ engineId: PICK_ONE })` → `openGame()`. The session
+   gives the balance, currency format, play amounts and presets. A round left
+   open by a reload is collected straight away.
+2. **Tiers**: each Pick One preset option pays `rtp / p`. The bank turns the
+   presets (`coin`, `three`, `five`, `weighted`) into one tier per distinct
+   payout, and cows map onto them.
+3. **Rope lands → `play(amount, { choice })`** after `setPreset(tier.preset)`
+   if needed. The server takes the stake and decides `hit` before the fight
+   starts; the fight just plays that result out (full length on a hit, an
+   early snap on a miss).
+4. **Played out → Ragency → collect**: the game reports the win it showed
+   (`stake × odds` on a hit, 0 otherwise) with `ragency.reportResult`, then
+   calls `collect(roundId)` (retried safely). The balance shown is always the
+   server's (`result.balance`, then `collected.balance`).
+5. **Errors** follow the SDK's codes: a refused bet releases the cow with no
+   stake; session-ended / blocked-territory / open-elsewhere stop the game
+   with a notice (and a lobby link when the platform gives one); an unknown
+   outcome asks the player to reload, which settles the open round.
+6. **Platform events**: `MUTE_CHANGED` mutes the sound effects;
+   `GAME_CLOSE_REQUESTED` stops the game.
 
 ## Tech notes
 

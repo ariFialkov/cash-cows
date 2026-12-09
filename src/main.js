@@ -1,5 +1,8 @@
 // Cash Cows — main game orchestration: renderer, camera, game states,
-// throw/hook logic and the three special-cow bet flows.
+// throw/hook logic and the bet flows. Every bet is a Rollerz SDK Pick One
+// round played through the bank (game/rollerz.js): the rope lands → play()
+// decides the round on the server → the fight plays that result out →
+// Ragency gets the shown win → collect() pays it.
 
 import './style.css';
 import * as THREE from 'three';
@@ -11,16 +14,14 @@ import { Lasso } from './lasso/lasso.js';
 import { Effects } from './core/effects.js';
 import { sfx } from './core/sfx.js';
 import { Input } from './input/input.js';
-import { UI, tmpl } from './ui/ui.js';
+import { UI, tmpl, esc } from './ui/ui.js';
 import { Minimap } from './ui/minimap.js';
 import { getSpecies, speciesStats, movementParams } from './game/horses.js';
 import { loadHorseType, SkinnedHorseRider } from './entities/horseModel.js';
 import { loadCowboy, SkinnedCowboy, playerOutfit } from './entities/cowboyModel.js';
 import { COWBOY_COLORS } from './entities/horse.js';
-import {
-  Wallet, LASSO_TIERS, START_BALANCE, fmt, round2, winProbForMultiplier,
-  drawOutcome, drawOffer, drawCrashPoint, crashMultAt,
-} from './game/economy.js';
+import { Profile, wrangleDuration, drawOfferTierFrac, cowsToUnlock, BULL_RIDE_SECONDS } from './game/economy.js';
+import { Bank, classify, oddsLabel } from './game/rollerz.js';
 
 // ---------------------------------------------------------------------------
 
@@ -37,7 +38,8 @@ renderer.toneMappingExposure = 1.05;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 2000);
 
-const wallet = new Wallet();
+const profile = new Profile();   // the player's saved look; no money in it
+const bank = new Bank();         // the Rollerz session: balance, bets, payouts
 // ?seed=N pins the range layout (handy for comparing builds); otherwise a fresh valley each session
 const urlSeed = parseInt(new URLSearchParams(location.search).get('seed'), 10);
 // phones and small machines get a thinner grass carpet, fewer backdrop trees and a smaller shadow map
@@ -48,7 +50,7 @@ const player = new Player(scene, world);
 const herd = new Herd(scene, world);
 const lasso = new Lasso(scene, world);
 const effects = new Effects(scene);
-const ui = new UI(wallet);
+const ui = new UI(profile, bank);
 const minimap = new Minimap();
 const input = new Input(canvas);
 
@@ -85,15 +87,9 @@ function updateFloaters(dt) {
   }
 }
 
-// simulated multiplayer: rival cowboys working the same range. Wins show as a
-// small name+prize tag above the caught cow (only while it's in frame).
-const bots = new Bots(scene, world, (bot, win, mult, cowPos) => {
-  const big = mult >= 4;
-  spawnFloater(
-    cowPos,
-    big ? `${bot.name} +${fmt(win)} · ${mult}×!` : `${bot.name} +${fmt(win)}`,
-    big
-  );
+// rival cowboys working the same range: scenery only (no bets, no amounts)
+const bots = new Bots(scene, world, (bot, cowPos) => {
+  spawnFloater(cowPos, `${bot.name} roped one!`, false);
 });
 
 let state = 'menu';            // menu | transition | playing
@@ -114,22 +110,87 @@ let menuOffset = false;
 const camLook = new THREE.Vector3();
 
 function applyCustomization() {
-  player.rig.setColors(0, wallet.custom.shirt);
-  lasso.setColor(LASSO_TIERS[wallet.custom.lasso].color);
+  player.rig.setColors(0, profile.custom.shirt);
+  lasso.setColor(ui.currentRope().color);
   ui.refreshBet();
 }
 applyCustomization();
 ui.showMenu();
 
+// ---------------------------------------------------------------------------
+// The bank: connect on load; RIDE OUT waits for it.
+
+bank.onMute = (muted) => sfx.setMuted(muted);
+bank.onClosed = () => {
+  stopPlay();
+  ui.showNotice('Game closed', 'This game was closed by the platform.', null);
+};
+bank.subscribe(() => {
+  ui.refreshBalance();
+  ui.refreshConnection();
+  if (!bank.amounts.length) ui.refreshTiers();
+});
+
+function connectBank() {
+  bank.connect().then(() => {
+    // keep the saved lasso if the session offers that amount
+    if (!bank.amounts.includes(profile.custom.bet)) {
+      profile.custom.bet = bank.defaultAmount;
+      profile.save();
+    }
+    ui.refreshTiers();
+    applyCustomization();
+    ui.refreshBalance();
+    if (bank.resumed) {
+      const won = bank.resumed.win;
+      ui.toast(won > 0 ? `Your last round paid out: +${esc(bank.fmt(won))}` : 'Your last round was settled', won > 0 ? 'win' : '');
+      bank.resumed = null;
+    }
+  }).catch((err) => onBankError(err, 'connect'));
+}
+connectBank();
+
+// back to the menu and hands off the controls (session over, game closed)
+function stopPlay() {
+  input.enabled = false;
+  lasso.cancelAim();
+  if (state !== 'menu') { state = 'menu'; ui.showMenu(); }
+}
+
+// One place decides what a failed bank call means for the player.
+function onBankError(err, where) {
+  const kind = classify(err);
+  const msg = (err && err.message) || 'Something went wrong';
+  console.warn(`[bank] ${where} failed`, err && err.code, msg);
+  if (kind === 'end') {
+    stopPlay();
+    ui.showNotice('Session ended', msg, err.lobbyUrl ? 'BACK TO LOBBY' : 'RELAUNCH', () => bank.exitToLobby(err));
+  } else if (kind === 'blocked') {
+    stopPlay();
+    ui.showNotice('Not available here', msg, null);
+  } else if (kind === 'window') {
+    stopPlay();
+    ui.showNotice('Already riding', 'Cash Cows is open in another window. Keep playing there.', null);
+  } else if (kind === 'reload') {
+    stopPlay();
+    ui.showNotice('Connection hiccup', "We couldn't confirm your last move with the bank. Reload to carry on: an open round is settled automatically.", 'RELOAD', () => location.reload());
+  } else if (where === 'connect') {
+    ui.toast(esc(msg), 'lose');
+  } else {
+    ui.toast(`No bet placed: ${esc(msg)}`, 'lose');
+  }
+  ui.refreshConnection();
+}
+
 // ---- the player's cowboy: the picked model in the saddle ----
 let dressToken = 0;
 async function dressPlayer(rig) {
   const token = ++dressToken;
-  const idx = wallet.custom.cowboy;
+  const idx = profile.custom.cowboy;
   try {
     const ct = await loadCowboy(idx);
     if (token !== dressToken || !rig.mountCowboy) return;
-    rig.mountCowboy(new SkinnedCowboy(ct, playerOutfit(idx, wallet.custom.outfit)));
+    rig.mountCowboy(new SkinnedCowboy(ct, playerOutfit(idx, profile.custom.outfit)));
   } catch (err) {
     console.warn('cowboy model failed to load, keeping the built-in rider', err);
   }
@@ -145,7 +206,7 @@ async function showSpecies(id) {
   try {
     const template = await loadHorseType(species.type);
     if (token !== equipToken) return; // superseded by a newer request
-    const rig = new SkinnedHorseRider(template, species, wallet.custom.shirt);
+    const rig = new SkinnedHorseRider(template, species, profile.custom.shirt);
     rig.phase = player.rig.phase;
     rig.speedSm = player.rig.speedSm;
     player.setRig(rig);
@@ -155,38 +216,35 @@ async function showSpecies(id) {
     console.warn('horse model failed to load, keeping the built-in horse', err);
   }
 }
-showSpecies(wallet.custom.horse);
+showSpecies(profile.custom.horse);
 
 // ---- stable storefront wiring ----
 ui.onPreview = (id) => { sfx.click(); showSpecies(id); };
 ui.onBuy = (id) => {
   const sp = getSpecies(id);
-  if (wallet.custom.owned.includes(id)) return;
-  if (!wallet.canBet(sp.price)) { ui.toast('Not enough cash for that horse', 'lose'); return; }
-  wallet.take(sp.price);
-  wallet.custom.owned.push(id);
-  wallet.custom.horse = id;
-  wallet.save();
+  if (profile.custom.owned.includes(id)) return;
+  if (profile.custom.wrangled < cowsToUnlock(sp.price)) { ui.toast('Wrangle a few more cows to unlock that horse', 'lose'); return; }
+  profile.custom.owned.push(id);
+  profile.custom.horse = id;
+  profile.save();
   sfx.win(true);
-  sfx.coin();
-  ui.refreshBalance();
   ui.previewId = id;
   ui.renderStable();
   ui.refreshHorseName();
   showSpecies(id);
 };
 ui.onEquip = (id) => {
-  if (!wallet.custom.owned.includes(id)) return;
+  if (!profile.custom.owned.includes(id)) return;
   sfx.click();
-  wallet.custom.horse = id;
-  wallet.save();
+  profile.custom.horse = id;
+  profile.save();
   ui.previewId = id;
   ui.renderStable();
   ui.refreshHorseName();
   showSpecies(id);
 };
 ui.onStableClose = () => {
-  if (shownSpecies !== wallet.custom.horse) showSpecies(wallet.custom.horse);
+  if (shownSpecies !== profile.custom.horse) showSpecies(profile.custom.horse);
 };
 
 // ---------------------------------------------------------------------------
@@ -196,21 +254,29 @@ ui.onCustomize = (kind, i) => {
   sfx.click();
   if (kind === 'outfit') {
     // i = { part, index }: re-tint the rider in place and refresh the portraits
-    wallet.custom.outfit[i.part] = i.index;
-    wallet.save();
+    profile.custom.outfit[i.part] = i.index;
+    profile.save();
     const cb = player.rig.cowboy;
-    if (cb && cb.setOutfit) cb.setOutfit(playerOutfit(wallet.custom.cowboy, wallet.custom.outfit));
+    if (cb && cb.setOutfit) cb.setOutfit(playerOutfit(profile.custom.cowboy, profile.custom.outfit));
     else dressPlayer(player.rig);
     ui.refreshPortraits();
     return;
   }
-  wallet.custom[kind] = i;
-  wallet.save();
+  if (kind === 'bet' && !bank.amounts.includes(i)) return;
+  profile.custom[kind] = i;
+  profile.save();
   applyCustomization();
   if (kind === 'cowboy') { dressPlayer(player.rig); ui.refreshOutfitRows(); }
 };
 
 ui.onStart = () => {
+  if (bank.status === 'error') {
+    // the SDK script itself never loaded: only a reload fetches it again
+    if (bank.lastError && bank.lastError.code === 'SDK_MISSING') location.reload();
+    else connectBank();
+    return;
+  }
+  if (!bank.ready) return;
   sfx.unlock();
   sfx.click();
   state = 'transition';
@@ -230,12 +296,14 @@ ui.onMenu = () => {
 };
 
 ui.onBetCycle = (dir = 1) => {
-  if (wrangle) return;
+  if (wrangle || !bank.amounts.length) return;
   sfx.click();
-  const n = LASSO_TIERS.length;
-  wallet.custom.lasso = ((wallet.custom.lasso + dir) % n + n) % n;
-  wallet.save();
+  const a = bank.amounts, n = a.length;
+  const i = Math.max(0, a.indexOf(profile.custom.bet));
+  profile.custom.bet = a[((i + dir) % n + n) % n];
+  profile.save();
   applyCustomization();
+  ui.refreshTiers();
 };
 
 input.onAnyPress = () => sfx.unlock();
@@ -272,7 +340,7 @@ function aimVectorToTarget(dx, dy) {
 }
 
 function canThrow() {
-  return state === 'playing' && !wrangle && (lasso.state === 'idle' || lasso.state === 'aiming');
+  return state === 'playing' && !wrangle && bank.canPlay && (lasso.state === 'idle' || lasso.state === 'aiming');
 }
 
 input.onAim = (dx, dy) => {
@@ -287,10 +355,10 @@ input.onAimEnd = (dx, dy) => {
   document.getElementById('aim-hint').classList.add('hidden');
   if (!canThrow()) return;
   if (Math.hypot(dx, dy) < 24) { lasso.cancelAim(); return; }
-  const bet = LASSO_TIERS[wallet.custom.lasso].bet;
-  if (!wallet.canBet(bet)) {
+  const bet = profile.custom.bet;
+  if (!bank.canAfford(bet)) {
     lasso.cancelAim();
-    ui.toast(`Not enough cash for a ${fmt(bet)} lasso`, 'lose');
+    ui.toast(`Your balance is too low for a ${esc(bank.fmt(bet))} lasso`, 'lose');
     return;
   }
   aimVectorToTarget(dx, dy);
@@ -321,57 +389,79 @@ function ropeBot(bot) {
 // ---------------------------------------------------------------------------
 // Bet flows
 
+// Every flow below ends in startRound(): the rope is on, the bank plays the
+// round, and the fight on screen plays the server's result out. Until the
+// result is back the cow just struggles (no outcome is hinted).
+
 function hook(cow) {
   sfx.rope();
   sfx.moo();
   cow.state = 'lassoed';
   cow.struggleIntensity = 0.5;
   lasso.attach(cow);
-  const bet = LASSO_TIERS[wallet.custom.lasso].bet;
+  const amount = profile.custom.bet;
 
   if (cow.kind === 'offer') {
-    wrangle = { mode: 'offer', cow, bet, t: 0, timeout: 8 };
-    const offerMult = cow.offerData?.mult ?? (cow.offerData = drawOffer()).mult;
-    const el = ui.showPopup(tmpl.offer(offerMult, bet, Math.round(winProbForMultiplier(offerMult) * 100)));
+    // the deal: a random tier, taken or passed before anything is staked
+    if (cow.tierFrac == null) cow.tierFrac = drawOfferTierFrac();
+    const tier = bank.tierAt(cow.tierFrac);
+    wrangle = { mode: 'offer', cow, amount, tier, t: 0, timeout: 8 };
+    const el = ui.showPopup(tmpl.offer(bank, tier, amount));
     el.querySelector('#rp-yes').addEventListener('click', () => acceptOffer());
     el.querySelector('#rp-no').addEventListener('click', () => declineOffer());
     return;
   }
 
-  if (cow.kind === 'crash') {
-    wallet.take(bet);
-    ui.refreshBalance();
-    wrangle = { mode: 'crash', cow, bet, t: 0, crashPoint: drawCrashPoint(), cashed: false };
-    const el = ui.showPopup(tmpl.crash(fmt(bet)));
-    el.querySelector('#rp-cash').addEventListener('click', () => cashOut());
-    return;
-  }
+  const tier = bank.tierAt(cow.tierFrac);
+  startRound(cow, amount, tier, cow.kind === 'crash' ? 'bull' : 'wrangle', cow.kind === 'mystery');
+}
 
-  // standard & mystery
-  wallet.take(bet);
-  ui.refreshBalance();
-  const outcome = drawOutcome(cow.mult);
-  const mystery = cow.kind === 'mystery';
-  wrangle = { mode: 'wrangle', cow, bet, outcome, t: 0, mystery };
-  const holdPct = Math.round(winProbForMultiplier(cow.mult) * 100);
-  ui.showPopup(tmpl.wrangle(
-    mystery ? '???' : `${fmt(cow.mult * bet)}`,
-    mystery ? 'Mystery cow — hold on!' : `${cow.mult}&times; &middot; ${holdPct}% to hold`
-  ));
+function prizeText(w) {
+  if (w.mystery) return '???';
+  return esc(bank.fmt(Math.round(w.amount * w.tier.odds)));
+}
+
+function startRound(cow, amount, tier, mode, mystery) {
+  const w = { mode, cow, amount, tier, mystery, t: 0, round: null, pending: true };
+  w.full = mode === 'bull' ? BULL_RIDE_SECONDS : wrangleDuration(tier.odds);
+  wrangle = w;
+  ui.showPopup(mode === 'bull'
+    ? tmpl.bull(bank, tier, amount, BULL_RIDE_SECONDS)
+    : tmpl.wrangle(prizeText(w), mystery ? 'Mystery cow &mdash; hold on!' : `${oddsLabel(tier.odds)} &middot; ${tmpl.holdPct(tier.p)} to hold`));
+  try { window.ragency && window.ragency.updateWin({ winAmount: 0 }); } catch (_) { /* */ }
+
+  bank.play(amount, tier).then((round) => {
+    ui.refreshBalance();                     // the stake is taken now
+    if (wrangle !== w) { settleRound(round, bank.shownWin(round)); return; }
+    w.round = round;
+    w.pending = false;
+    bank.log('info', 'cow_round', { kind: cow.kind, odds: round.odds, amount: round.amount, hit: round.hit });
+    // a win holds for the full fight; a loss snaps partway through
+    w.duration = round.hit
+      ? Math.max(w.full, w.t + 0.6)
+      : Math.max(w.t + 0.5, (0.3 + Math.random() * 0.6) * w.full);
+    if (!mystery && mode === 'wrangle') {
+      const big = ui.popupInner.querySelector('.rp-big');
+      if (big) big.innerHTML = prizeText(w);   // server odds, if they moved
+    }
+  }).catch((err) => {
+    // nothing was staked: let the cow go
+    if (wrangle === w) {
+      wrangle = null;
+      ui.hidePopup();
+      releaseCow(cow);
+      lasso.releaseToIdle();
+    }
+    onBankError(err, 'play');
+  });
 }
 
 function acceptOffer() {
   if (!wrangle || wrangle.mode !== 'offer') return;
   sfx.click();
-  const { cow, bet } = wrangle;
-  const mult = cow.offerData.mult;
-  if (!wallet.canBet(bet)) { declineOffer(); ui.toast('Not enough cash!', 'lose'); return; }
-  wallet.take(bet);
-  ui.refreshBalance();
-  const outcome = drawOutcome(mult);
-  wrangle = { mode: 'wrangle', cow, bet, outcome, t: 0, mystery: false };
-  const holdPct = Math.round(winProbForMultiplier(mult) * 100);
-  ui.showPopup(tmpl.wrangle(`${fmt(mult * bet)}`, `${mult}&times; &middot; ${holdPct}% to hold`));
+  const { cow, amount, tier } = wrangle;
+  if (!bank.canAfford(amount)) { declineOffer(); ui.toast('Your balance is too low for that deal', 'lose'); return; }
+  startRound(cow, amount, tier, 'wrangle', false);
 }
 
 function declineOffer() {
@@ -383,20 +473,54 @@ function declineOffer() {
   lasso.releaseToIdle();
 }
 
-function cashOut() {
-  if (!wrangle || wrangle.mode !== 'crash' || wrangle.cashed) return;
-  const w = wrangle;
-  const mult = Math.min(crashMultAt(w.t), w.crashPoint - 1e-6);
-  if (mult <= 0) return;
-  w.cashed = true;
-  const win = round2(mult * w.bet);
-  wallet.give(win);
-  ui.refreshBalance();
-  sfx.win(mult >= 5);
-  sfx.coin();
-  effects.burst(w.cow.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 0xf2b632, 40, 5, 5);
-  ui.toast(`Cashed out at ${mult.toFixed(2)}&times; &middot; +${fmt(win)}`, 'win');
-  finishWrangle(true);
+// the round has played out on screen: report what was shown, then collect
+function settleRound(round, shownWin) {
+  bank.settle(round, shownWin).then(() => {
+    ui.refreshBalance();
+  }).catch((err) => {
+    const kind = classify(err);
+    if (kind === 'end' || kind === 'blocked' || kind === 'window') { onBankError(err, 'collect'); return; }
+    // the win is safe on the server: the round stays open until collected
+    const retry = () => {
+      ui.hideNotice();
+      bank.retrySettle().then(() => ui.refreshBalance()).catch((e) => {
+        if (['end', 'blocked', 'window'].includes(classify(e))) onBankError(e, 'collect');
+        else ui.showNotice('Still reconnecting', "The bank hasn't confirmed your last round yet. Your result is safe.", 'TRY AGAIN', retry);
+      });
+    };
+    ui.showNotice('Connection lost', "We couldn't reach the bank to settle your last round. Your result is safe on the server.", 'TRY AGAIN', retry);
+  });
+}
+
+function resolveRound(w) {
+  const { round, cow } = w;
+  const win = bank.shownWin(round);
+  const above = cow.pos.clone().add(new THREE.Vector3(0, 1.2, 0));
+  const odds = oddsLabel(round.odds);
+  if (round.hit) {
+    sfx.win(round.odds >= 4);
+    sfx.coin();
+    effects.burst(above, 0xf2b632, 36, 5, 5);
+    const amt = esc(bank.fmt(win));
+    ui.toast(
+      w.mode === 'bull' ? `Bull tamed! ${odds} &middot; +${amt}`
+        : w.mystery ? `Mystery revealed: ${odds} &middot; +${amt}`
+        : `Wrangled! ${odds} &middot; +${amt}`,
+      'win'
+    );
+    profile.custom.wrangled++;
+    profile.save();
+  } else if (w.mode === 'bull') {
+    sfx.crash();
+    effects.burst(above, 0xff3311, 30, 6, 3);
+    ui.toast(`Bucked off at ${w.t.toFixed(1)}s! No win this time`, 'lose');
+  } else {
+    sfx.snap();
+    effects.burst(above, 0xd96b4a, 16, 3, 2);
+    ui.toast(w.mystery ? `Rope snapped! It was a ${odds} cow` : 'Rope snapped! No win this time', 'lose');
+  }
+  settleRound(round, win);
+  finishWrangle(round.hit);
 }
 
 function finishWrangle(captured) {
@@ -410,17 +534,13 @@ function finishWrangle(captured) {
     releaseCow(cow);
     lasso.snap();
   }
-  if (wallet.topUpIfBroke()) {
-    ui.refreshBalance();
-    ui.toast(`Flat broke! The bank staked you ${fmt(START_BALANCE)}`, 'gold');
-  }
 }
 
 function releaseCow(cow) {
   cow.state = 'flee';
   cow.speed = cow.runSpeed * 0.8;
   cow.struggleIntensity = 0;
-  cow.offerData = null;
+  if (cow.kind === 'offer') cow.tierFrac = null;   // a fresh deal next time
 }
 
 function updateWrangle(dt, time) {
@@ -458,7 +578,7 @@ function updateWrangle(dt, time) {
   const dist = away.length();
   if (dist > 1e-3) {
     away.divideScalar(dist);
-    const drag = w.mode === 'crash' ? 0 : 0.7;
+    const drag = w.mode === 'bull' ? 0 : 0.7;
     cow._prev.copy(cow.pos);
     cow.pos.addScaledVector(away, drag * dt);
     // the fence, trees and buildings hold it like any other cow — a roped
@@ -473,57 +593,29 @@ function updateWrangle(dt, time) {
   }
   cow.heading += Math.sin(time * 3.1 + cow.id) * dt * 1.5;
 
-  if (w.mode === 'wrangle') {
-    const T = w.outcome.duration;
-    const prog = Math.min(1, w.t / T);
-    cow.struggleIntensity = 0.4 + prog * 0.6;
-    const bar = document.getElementById('rp-progress');
-    if (bar) bar.style.width = `${(w.outcome.win ? prog : prog * 0.85) * 100}%`;
-    if (w.t >= T) {
-      if (w.outcome.win) {
-        const win = round2(w.outcome.mult * w.bet);
-        wallet.give(win);
-        ui.refreshBalance();
-        sfx.win(w.outcome.mult >= 5);
-        sfx.coin();
-        effects.burst(cow.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 0xf2b632, 36, 5, 5);
-        ui.toast(
-          w.mystery
-            ? `Mystery revealed: ${w.outcome.mult}&times; &middot; +${fmt(win)}`
-            : `Wrangled! ${w.outcome.mult}&times; &middot; +${fmt(win)}`,
-          'win'
-        );
-        finishWrangle(true);
-      } else {
-        const cons = round2((w.outcome.consMult || 0) * w.bet);
-        if (cons > 0) wallet.give(cons);
-        ui.refreshBalance();
-        sfx.snap();
-        effects.burst(cow.pos.clone().add(new THREE.Vector3(0, 1, 0)), 0xd96b4a, 16, 3, 2);
-        ui.toast(`Rope snapped! +${fmt(cons)} wranglin' time bonus`, 'lose');
-        finishWrangle(false);
-      }
-    }
-  } else if (w.mode === 'offer') {
+  if (w.mode === 'offer') {
     cow.struggleIntensity = 0.35;
     if (w.t >= w.timeout) declineOffer();
-  } else if (w.mode === 'crash') {
-    const mult = crashMultAt(w.t);
-    cow.struggleIntensity = 1 - Math.exp(-w.t / 4.5); // pure function of time — no tells
-    if (mult >= w.crashPoint) {
-      sfx.crash();
-      effects.burst(cow.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 0xff3311, 30, 6, 3);
-      ui.toast(`Bull broke loose at ${w.crashPoint.toFixed(2)}&times;! Bet lost`, 'lose');
-      finishWrangle(false);
-    } else {
-      const val = document.getElementById('rp-crash-val');
-      if (val) {
-        val.textContent = `${fmt(round2(mult * w.bet))}`;
-        val.classList.toggle('hot', cow.struggleIntensity > 0.6);
-      }
-      if (((w.tickT = (w.tickT || 0) + dt)) > 0.25) { w.tickT = 0; sfx.tick(); }
-    }
+    return;
   }
+
+  // wrangle / bull: the fight runs on time alone until the result is in,
+  // then ends where the result says (full length on a win)
+  const prog = Math.min(1, w.t / w.full);
+  const bar = document.getElementById('rp-progress');
+  if (bar) bar.style.width = `${Math.min(prog, w.pending ? 0.92 : 1) * 100}%`;
+  if (w.mode === 'bull') {
+    cow.struggleIntensity = 1 - Math.exp(-w.t / 2.5);
+    const val = document.getElementById('rp-bull-val');
+    if (val) {
+      val.textContent = `${Math.min(w.t, w.full).toFixed(1)}s`;
+      val.classList.toggle('hot', cow.struggleIntensity > 0.6);
+    }
+    if (((w.tickT = (w.tickT || 0) + dt)) > 0.25) { w.tickT = 0; sfx.tick(); }
+  } else {
+    cow.struggleIntensity = 0.4 + prog * 0.6;
+  }
+  if (!w.pending && w.t >= w.duration) resolveRound(w);
 }
 
 // ---------------------------------------------------------------------------
@@ -590,7 +682,7 @@ function snapCamera() {
 const _proj = new THREE.Vector3();
 function updatePopupAnchor() {
   if (!ui.popupVisible) return;
-  const anchor = wrangle && wrangle.mode === 'crash' ? wrangle.cow.pos : player.pos;
+  const anchor = wrangle && wrangle.mode === 'bull' ? wrangle.cow.pos : player.pos;
   _proj.set(anchor.x, anchor.y + 2.7, anchor.z).project(camera);
   ui.positionPopup(
     (_proj.x * 0.5 + 0.5) * window.innerWidth,
@@ -697,7 +789,7 @@ window.addEventListener('resize', () => {
 });
 
 // debug/testing handle
-window.__cc = { player, herd, wallet, hook, lasso, input, bots, world, camera, renderer, snapCamera, showSpecies, getState: () => state, getWrangle: () => wrangle, onLassoLand };
+window.__cc = { player, herd, profile, bank, hook, lasso, input, bots, world, camera, renderer, snapCamera, showSpecies, getState: () => state, getWrangle: () => wrangle, onLassoLand };
 
 // PWA
 if ('serviceWorker' in navigator && import.meta.env.PROD) {

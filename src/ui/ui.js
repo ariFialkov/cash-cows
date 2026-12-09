@@ -1,19 +1,24 @@
 // DOM overlay: the start screen (cowboy portraits, shirt, horse, lasso tier),
 // HUD, toasts, the stable storefront and the popup that floats above the
-// rider (wrangle progress / offer deal / crash cash-out).
+// rider (wrangle progress / offer deal / bull ride). Every amount shown is
+// formatted by the bank from the session's currency.
 
-import { LASSO_TIERS, fmt } from '../game/economy.js';
+import { ropeFor, cowsToUnlock } from '../game/economy.js';
+import { oddsLabel } from '../game/rollerz.js';
 import { COWBOYS, GARMENTS, PALETTE, playerOutfit } from '../entities/cowboyModel.js';
 import { HORSE_TYPES, HORSE_SPECIES, RARITY, speciesStats, getSpecies } from '../game/horses.js';
 import { cowboyPortrait } from './portraits.js';
 
 const $ = (id) => document.getElementById(id);
+// text from the server (currency symbols, error messages) going into HTML
+export const esc = (v) => String(v).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 const icon = (id, cls = 'ico') => `<svg class="${cls}"><use href="#${id}"/></svg>`;
 
 export class UI {
-  constructor(wallet) {
-    this.wallet = wallet;
+  constructor(profile, bank) {
+    this.wallet = profile;
+    this.bank = bank;
     this.onStart = null;
     this.onCustomize = null;   // (kind, index)
     this.onBetCycle = null;
@@ -39,10 +44,7 @@ export class UI {
     $('menu-btn').addEventListener('click', () => this.onMenu?.());
     $('stable-btn').addEventListener('click', () => this.openStable());
     $('stable-close').addEventListener('click', () => this.closeStable());
-    $('reset-balance-btn').addEventListener('click', () => {
-      this.wallet.topUpIfBroke();
-      this.refreshBalance();
-    });
+    $('notice-btn').addEventListener('click', () => this._noticeAction?.());
   }
 
   // ---- start screen pickers ----
@@ -113,24 +115,44 @@ export class UI {
     }
   }
 
-  _tierCards() {
+  // one lasso per amount the session offers (cheapest → dearest)
+  refreshTiers() {
     const row = $('lasso-swatches');
     row.innerHTML = '';
-    LASSO_TIERS.forEach((t, i) => {
+    const amounts = this.bank.amounts;
+    row.classList.toggle('many', amounts.length > 4);
+    if (!amounts.length) {
+      const st = this.bank.status, err = this.bank.lastError;
+      row.innerHTML = `<div class="tier-wait${st === 'error' ? ' err' : ''}">${
+        st === 'error' ? esc((err && err.message) || "Couldn't reach the bank.") : 'Opening your table&hellip;'}</div>`;
+      return;
+    }
+    amounts.forEach((amount, i) => {
+      const rope = ropeFor(i, amounts.length);
       const el = document.createElement('button');
-      el.className = 'tier' + (i === this.wallet.custom.lasso ? ' sel' : '');
-      el.style.color = hex(t.color);
-      el.title = t.name;
-      el.innerHTML = `${icon('i-rope')}<span class="t-bet">${fmt(t.bet)}</span><span class="t-name">${t.name}</span>`;
-      el.addEventListener('click', () => { this._select(row, 'tier', el); this.onCustomize?.('lasso', i); });
+      el.className = 'tier' + (amount === this.wallet.custom.bet ? ' sel' : '');
+      el.style.color = hex(rope.color);
+      el.title = `${rope.name} — ${this.bank.fmt(amount)} per throw`;
+      el.innerHTML = `${icon('i-rope')}<span class="t-bet">${esc(this.bank.fmt(amount))}</span><span class="t-name">${rope.name}</span>`;
+      el.addEventListener('click', () => { this._select(row, 'tier', el); this.onCustomize?.('bet', amount); });
       row.appendChild(el);
     });
+    // a scrolling row keeps the chosen lasso in view
+    const sel = row.querySelector('.tier.sel');
+    if (sel && row.scrollWidth > row.clientWidth) row.scrollLeft = sel.offsetLeft - (row.clientWidth - sel.offsetWidth) / 2;
+  }
+
+  // the rope the current bet uses
+  currentRope() {
+    const amounts = this.bank.amounts;
+    const i = Math.max(0, amounts.indexOf(this.wallet.custom.bet));
+    return ropeFor(i, Math.max(1, amounts.length));
   }
 
   _buildPickers() {
     this._cowboyCards();
     this.refreshOutfitRows();
-    this._tierCards();
+    this.refreshTiers();
     this.refreshHorseName();
   }
 
@@ -192,7 +214,7 @@ export class UI {
 
   renderStable() {
     const c = this.wallet.custom;
-    $('stable-balance-value').textContent = fmt(this.wallet.balance);
+    $('stable-balance-value').textContent = `${c.wrangled} wrangled`;
     document.querySelectorAll('.stable-tab').forEach((b) => b.classList.toggle('sel', b.dataset.type === this.stableTab));
 
     const type = HORSE_TYPES[this.stableTab];
@@ -205,21 +227,22 @@ export class UI {
       const equipped = c.horse === sp.id;
       const stats = speciesStats(sp);
       const r = RARITY[sp.rarity];
-      const canAfford = this.wallet.balance >= sp.price;
+      const need = cowsToUnlock(sp.price);
+      const canUnlock = c.wrangled >= need;
       const card = document.createElement('div');
       card.className = 'horse-card' + (equipped ? ' equipped' : '') + (this.previewId === sp.id ? ' previewing' : '');
       card.innerHTML = `
         <div class="card-top">
           <svg class="coat-ico" style="color:${hex(sp.coat.base)}"><use href="#i-horse"/></svg>
           <div class="card-name"><b>${sp.name}</b><span class="rarity" style="color:${r.color}">${r.label}</span></div>
-          <div class="card-price ${owned ? 'owned' : ''}">${owned ? (equipped ? 'EQUIPPED' : 'OWNED') : `${icon('i-coin')}${fmt(sp.price)}`}</div>
+          <div class="card-price ${owned ? 'owned' : ''}" title="Unlocks after ${need} cows wrangled">${owned ? (equipped ? 'EQUIPPED' : 'OWNED') : `${icon('i-cow')}${need}`}</div>
         </div>
         <div class="card-blurb">${sp.blurb}</div>
         <div class="card-stats">${this._statBars(stats)}</div>
         <div class="card-actions">
           ${owned
             ? (equipped ? '<button class="btn-equipped" disabled>Riding this horse</button>' : '<button class="btn-equip">EQUIP</button>')
-            : `<button class="btn-buy" ${canAfford ? '' : 'disabled'}>${canAfford ? 'BUY' : 'NOT ENOUGH CASH'}</button>`}
+            : `<button class="btn-buy" ${canUnlock ? '' : 'disabled'}>${canUnlock ? 'UNLOCK' : `WRANGLE ${need - c.wrangled} MORE`}</button>`}
         </div>`;
       card.addEventListener('click', () => {
         if (this.previewId !== sp.id) { this.previewId = sp.id; this.onPreview?.(sp.id); this.renderStable(); }
@@ -246,21 +269,49 @@ export class UI {
   }
 
   refreshBalance() {
-    $('balance-value').textContent = fmt(this.wallet.balance);
-    $('menu-balance-value').textContent = fmt(this.wallet.balance);
-    $('reset-balance-btn').classList.toggle('hidden', this.wallet.balance >= LASSO_TIERS[0].bet);
+    const b = this.bank;
+    const text = b.fmt(b.balance);
+    $('balance-value').textContent = text;
+    $('menu-balance-value').textContent = text;
+    // a demo session plays for fun money: say so
+    document.querySelectorAll('.demo-tag').forEach((el) => el.classList.toggle('hidden', b.mode !== 'demo'));
+  }
+
+  // RIDE OUT waits for the bank; a failed connect turns it into a retry
+  refreshConnection() {
+    const btn = $('start-btn');
+    const label = btn.querySelector('span');
+    const st = this.bank.status;
+    btn.disabled = st === 'connecting' || st === 'ended' || st === 'idle';
+    btn.classList.toggle('waiting', st !== 'ready');
+    label.textContent = st === 'ready' ? 'RIDE OUT'
+      : st === 'error' ? 'RETRY CONNECTION'
+      : st === 'ended' ? 'SESSION ENDED'
+      : 'CONNECTING…';
   }
 
   refreshBet() {
-    const tier = LASSO_TIERS[this.wallet.custom.lasso];
-    $('bet-value').textContent = fmt(tier.bet);
-    $('bet-rope-swatch').style.color = hex(tier.color);
+    const amount = this.wallet.custom.bet;
+    $('bet-value').textContent = this.bank.fmt(amount);
+    $('bet-rope-swatch').style.color = hex(this.currentRope().color);
     // a little bounce on the number so the change registers
     const body = $('bet-pill').querySelector('.bet-body');
     body.classList.remove('bump');
     void body.offsetWidth;
     body.classList.add('bump');
   }
+
+  // a blocking message over everything (session over, connection lost)
+  showNotice(title, body, button, action) {
+    $('notice-title').textContent = title;
+    $('notice-body').textContent = body;
+    const btn = $('notice-btn');
+    btn.textContent = button || '';
+    btn.classList.toggle('hidden', !button);
+    this._noticeAction = action || null;
+    $('notice').classList.remove('hidden');
+  }
+  hideNotice() { $('notice').classList.add('hidden'); this._noticeAction = null; }
 
   toast(msg, cls = '') {
     const el = document.createElement('div');
@@ -307,25 +358,29 @@ export class UI {
 }
 
 // ---- popup templates ----
+const pct = (p) => `${Math.round(p * 100)}%`;
 export const tmpl = {
+  // prizeLabel / sub are built from bank-formatted amounts and numbers only
   wrangle(prizeLabel, sub) {
     return `<div class="rp-title">Wrangling</div>
       <div class="rp-big">${prizeLabel}</div>
       <div class="rp-sub">${sub}</div>
       <div class="rp-bar"><div id="rp-progress"></div></div>`;
   },
-  offer(mult, bet, holdPct) {
+  offer(bank, tier, amount) {
     return `<div class="rp-title">The Deal</div>
-      <div class="rp-big">${mult}&times;</div>
-      <div class="rp-sub">Risk ${fmt(bet)} to win ${fmt(mult * bet)} &middot; ${holdPct}% to hold</div>
+      <div class="rp-big">${oddsLabel(tier.odds)}</div>
+      <div class="rp-sub">Risk ${esc(bank.fmt(amount))} to win ${esc(bank.fmt(Math.round(amount * tier.odds)))} &middot; ${pct(tier.p)} to hold</div>
       <div class="rp-row">
         <button class="rp-yes" id="rp-yes">TAKE IT</button>
         <button class="rp-no" id="rp-no">PASS</button>
       </div>`;
   },
-  crash(value) {
-    return `<div class="rp-title">He's gettin' mad&hellip;</div>
-      <div class="rp-big" id="rp-crash-val">${value}</div>
-      <div class="rp-row"><button class="rp-cash" id="rp-cash">CASH OUT</button></div>`;
+  bull(bank, tier, amount, seconds) {
+    return `<div class="rp-title">Bull ride &middot; ${oddsLabel(tier.odds)}</div>
+      <div class="rp-big" id="rp-bull-val">0.0s</div>
+      <div class="rp-sub">Hold on ${seconds}s to win ${esc(bank.fmt(Math.round(amount * tier.odds)))} &middot; ${pct(tier.p)} to hold</div>
+      <div class="rp-bar"><div id="rp-progress"></div></div>`;
   },
+  holdPct: pct,
 };

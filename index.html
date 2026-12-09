@@ -15,6 +15,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rye&family=Nunito:wght@600;700;800;900&display=swap" />
   <title>Cash Cows</title>
+  <!-- Rollerz SDK, then Ragency (in this order). VITE_ROLLERZ_URL comes from
+       .env: the testing server by default, https://prod.rollerz.dev for production. -->
+  <script src="%VITE_ROLLERZ_URL%/sdk/sdk.global.js"></script>
+  <script src="%VITE_ROLLERZ_URL%/ragency/ragency.global.js"></script>
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
@@ -66,11 +70,11 @@
   <!-- ===== HUD (in-game) ===== -->
   <div id="hud" class="hidden">
     <div id="balance-pill" class="chip chip-gold">
-      <svg class="ico"><use href="#i-coin"/></svg><span id="balance-value">0</span>
+      <svg class="ico"><use href="#i-coin"/></svg><span id="balance-value">—</span><span class="demo-tag hidden">demo</span>
     </div>
     <div id="bet-pill" class="chip" title="Lasso / bet size">
       <button id="bet-prev" class="bet-arrow" aria-label="Lower bet"><svg class="ico"><use href="#i-arrow"/></svg></button>
-      <span class="bet-body"><svg class="ico rope-ico" id="bet-rope-swatch"><use href="#i-rope"/></svg><span id="bet-value">10</span><small>bet</small></span>
+      <span class="bet-body"><svg class="ico rope-ico" id="bet-rope-swatch"><use href="#i-rope"/></svg><span id="bet-value">—</span><small>bet</small></span>
       <button id="bet-next" class="bet-arrow" aria-label="Raise bet"><svg class="ico"><use href="#i-arrow"/></svg></button>
     </div>
     <button id="menu-btn" class="chip chip-btn" aria-label="Menu"><svg class="ico"><use href="#i-menu"/></svg></button>
@@ -95,8 +99,7 @@
         <span class="brand-text">CASH <em>COWS</em></span>
       </div>
       <div class="chip chip-gold menu-balance">
-        <svg class="ico"><use href="#i-coin"/></svg><span id="menu-balance-value">0</span>
-        <button id="reset-balance-btn" class="tiny-btn hidden">top up</button>
+        <svg class="ico"><use href="#i-coin"/></svg><span id="menu-balance-value">—</span><span class="demo-tag hidden">demo</span>
       </div>
     </header>
 
@@ -147,12 +150,20 @@
     <div class="stable-panel">
       <div class="stable-head">
         <h2><svg class="ico"><use href="#i-shoe"/></svg>The Stable</h2>
-        <div class="chip chip-gold stable-balance"><svg class="ico"><use href="#i-coin"/></svg><span id="stable-balance-value">0</span></div>
+        <div class="chip stable-balance" title="Cows wrangled — horses unlock as the tally grows"><svg class="ico"><use href="#i-cow"/></svg><span id="stable-balance-value">0 wrangled</span></div>
         <button id="stable-close" class="chip chip-btn" aria-label="Close"><svg class="ico"><use href="#i-x"/></svg></button>
       </div>
       <div class="stable-tabs" id="stable-tabs"></div>
       <div class="stable-type" id="stable-type"></div>
       <div class="stable-grid" id="stable-grid"></div>
+    </div>
+  </div>
+  <!-- ===== Blocking notice (session over, connection lost) ===== -->
+  <div id="notice" class="hidden" role="alertdialog" aria-modal="true" aria-labelledby="notice-title">
+    <div class="notice-card">
+      <h2 id="notice-title"></h2>
+      <p id="notice-body"></p>
+      <button id="notice-btn" class="big-btn"></button>
     </div>
   </div>
   <script type="module" src="./src/main.js"></script>

@@ -1,6 +1,7 @@
 // Minimal WebAudio synth SFX — no assets needed.
 
 let ctx = null;
+let muted = false;   // the platform's mute (Rollerz MUTE_CHANGED)
 function ac() {
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
   if (ctx.state === 'suspended') ctx.resume();
@@ -8,6 +9,7 @@ function ac() {
 }
 
 function tone(freq, dur, type = 'sine', vol = 0.2, delay = 0, slideTo = null) {
+  if (muted) return;
   try {
     const a = ac();
     const t0 = a.currentTime + delay;
@@ -25,6 +27,7 @@ function tone(freq, dur, type = 'sine', vol = 0.2, delay = 0, slideTo = null) {
 }
 
 function noise(dur, vol = 0.25, delay = 0, lowpass = 2000) {
+  if (muted) return;
   try {
     const a = ac();
     const t0 = a.currentTime + delay;
@@ -45,7 +48,12 @@ function noise(dur, vol = 0.25, delay = 0, lowpass = 2000) {
 }
 
 export const sfx = {
-  unlock() { ac(); },
+  unlock() { if (!muted) ac(); },
+  setMuted(m) {
+    muted = !!m;
+    if (ctx) (muted ? ctx.suspend() : ctx.resume()).catch(() => {});
+  },
+  get muted() { return muted; },
   click() { tone(660, 0.06, 'square', 0.08); },
   whoosh() { noise(0.35, 0.2, 0, 1200); tone(300, 0.3, 'sine', 0.06, 0, 90); },
   rope() { tone(140, 0.12, 'triangle', 0.25, 0, 80); noise(0.08, 0.15, 0, 900); },

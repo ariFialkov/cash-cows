@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "ES2020",
+    "types": ["@rollerz/sdk", "@rollerz/ragency", "vite/client"]
+  },
+  "include": ["src/**/*.js"]
+}

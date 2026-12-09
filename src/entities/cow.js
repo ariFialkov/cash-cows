@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { PEN_HALF } from '../world/world.js';
 import { loft, loftUp, loftDown } from '../core/loft.js';
-import { multiplierForSize, drawMysteryMultiplier, drawStandardSize } from '../game/economy.js';
+import { drawStandardTierFrac, sizeForTierFrac } from '../game/economy.js';
 import { preloadCattle, SkinnedCowRig } from './cowModel.js';
 
 // Rigged cattle models load once; cows built before they arrive start on the
@@ -315,18 +315,21 @@ export class Cow {
     this.world = world;
     this.kind = kind;
 
+    // tierFrac: where this cow sits on the session's odds ladder, [0, 1)
+    // (bank.tierAt maps it to real Pick One odds). The cow's odds are a label
+    // only: the round is decided by the server when the rope lands.
     if (kind === 'mystery') {
-      this.size = 1.1;                     // all mysteries look identical
-      this.mult = drawMysteryMultiplier(); // hidden prize
+      this.size = 1.1;                       // all mysteries look identical
+      this.tierFrac = Math.random() * 0.9999; // hidden until the round is over
     } else if (kind === 'offer') {
       this.size = 1.0 + Math.random() * 0.3;
-      this.mult = null;                    // drawn when lassoed
+      this.tierFrac = null;                  // dealt when lassoed
     } else if (kind === 'crash') {
       this.size = 1.4;
-      this.mult = null;                    // crash game
+      this.tierFrac = 0.9999;                // the bull is always the top tier
     } else {
-      this.size = drawStandardSize();
-      this.mult = multiplierForSize(this.size);
+      this.tierFrac = drawStandardTierFrac();
+      this.size = sizeForTierFrac(this.tierFrac);
     }
 
     this.scene = scene;
